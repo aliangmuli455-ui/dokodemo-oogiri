@@ -50,7 +50,7 @@
     'file', 'stage', 'empty', 'frame', 'canvas', 'overlay', 'boxLayer', 'bandHit', 'guideV', 'guideH',
     'addBox', 'dupBox', 'frontBox', 'backBox', 'delBox', 'undo', 'redo', 'noSel', 'boxFields',
     'strokeSw', 'fillSw', 'borderW', 'borderWOut', 'radius', 'radiusOut', 'shadow',
-    'gx', 'gy', 'gw', 'gh', 'presets',
+    'gx', 'gy', 'gw', 'gh', 'presets', 'rot', 'rotOut', 'rotSteps', 'rotLabel',
     'ansFields', 'ansCard', 'ansOn', 'ansBody', 'ansText', 'ansHeight', 'ansHeightOut', 'ansFontChips',
     'ansColorSw', 'ansBgSw', 'ansAlignSeg', 'ansAuto', 'ansSize', 'ansSizeOut',
     'format', 'download', 'share', 'toast',
@@ -133,6 +133,57 @@
     return s;
   }
 
+  // ------------------------------------------------------------------
+  // geometry: a box is an unrotated rect (x, y, w, h) turned by `rot`
+  // degrees (clockwise) around its center
+  // ------------------------------------------------------------------
+  const DEG = Math.PI / 180;
+
+  function normAngle(deg) {
+    let a = ((deg + 180) % 360 + 360) % 360 - 180;
+    if (a === -180) a = 180;
+    return Math.round(a * 10) / 10;
+  }
+
+  // snap to right angles (and softly to 45°); `fine` = 15° steps
+  function snapAngle(deg, fine) {
+    if (fine) return normAngle(Math.round(deg / 15) * 15);
+    for (const s of [0, 90, -90, 180, -180]) if (Math.abs(deg - s) < 5) return normAngle(s);
+    for (const s of [45, -45, 135, -135]) if (Math.abs(deg - s) < 3) return s;
+    return Math.round(deg);
+  }
+
+  // half size of the axis-aligned bounding box of a rotated box
+  function extents(b) {
+    const t = (b.rot || 0) * DEG;
+    const c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+    return { ex: (b.w * c + b.h * s) / 2, ey: (b.w * s + b.h * c) / 2 };
+  }
+
+  // place the box center at (cx, cy), keeping its bounding box inside the
+  // image (or, if it is bigger than the image, keeping the image covered)
+  function setCenter(b, cx, cy) {
+    const W = state.imgW, H = state.imgH;
+    const { ex, ey } = extents(b);
+    cx = clamp(cx, Math.min(ex, W - ex), Math.max(ex, W - ex));
+    cy = clamp(cy, Math.min(ey, H - ey), Math.max(ey, H - ey));
+    b.x = Math.round(cx - b.w / 2);
+    b.y = Math.round(cy - b.h / 2);
+  }
+
+  const centerOf = (b) => ({ cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
+
+  function clampBox(b) {
+    const { cx, cy } = centerOf(b);
+    setCenter(b, cx, cy);
+  }
+
+  function setRot(b, deg) {
+    const { cx, cy } = centerOf(b);
+    b.rot = normAngle(deg);
+    setCenter(b, cx, cy);
+  }
+
   function sanitizeBox(o) {
     if (!o || typeof o !== 'object') return null;
     const W = state.imgW, H = state.imgH;
@@ -141,9 +192,11 @@
       ...sanitizeStyle(o, defaultStyle()),
       w: clamp(Math.round(num(o.w, W * 0.45)), 1, W),
       h: clamp(Math.round(num(o.h, H * 0.3)), 1, H),
+      rot: normAngle(clamp(num(o.rot, 0), -360, 360)),
     };
-    b.x = clamp(Math.round(num(o.x, 0)), 0, W - b.w);
-    b.y = clamp(Math.round(num(o.y, 0)), 0, H - b.h);
+    b.x = Math.round(num(o.x, 0));
+    b.y = Math.round(num(o.y, 0));
+    clampBox(b);
     return b;
   }
 
@@ -351,6 +404,10 @@
     syncAll();
     if (!restoreDoc) saveImage(blob, name);
     if (resized) toast(`大きい画像なので ${w}×${h} に縮小しました`);
+    else if (!restoreDoc && !lsGet('oogiri.rotHint')) {
+      lsSet('oogiri.rotHint', 1);
+      toast('枠の上の丸いつまみをドラッグすると回転できます');
+    }
   }
 
   function openFile(file) {
@@ -483,6 +540,12 @@
     const r = (b.radius / 100) * Math.min(b.w, b.h);
     const half = bw / 2;
     ctx.save();
+    if (b.rot) {
+      const { cx, cy } = centerOf(b);
+      ctx.translate(cx, cy);
+      ctx.rotate(b.rot * DEG);
+      ctx.translate(-cx, -cy);
+    }
     roundRectPath(ctx, b.x + half, b.y + half, Math.max(0, b.w - bw), Math.max(0, b.h - bw), r - half);
     if (b.shadow) {
       // shadow parameters are in device pixels, so scale them manually
@@ -503,6 +566,16 @@
       ctx.strokeStyle = b.stroke;
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  // boxes never paint outside the image (e.g. a rotated corner over the answer space)
+  function drawBoxes(ctx, scale) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, state.imgW, state.imgH);
+    ctx.clip();
+    for (const b of state.boxes) drawBox(ctx, b, scale);
     ctx.restore();
   }
 
@@ -558,7 +631,7 @@
     ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.drawImage(bgCache, 0, 0);
     ctx.setTransform(sx, 0, 0, sy, 0, 0);
-    for (const b of state.boxes) drawBox(ctx, b, sx);
+    drawBoxes(ctx, sx);
     drawAnswer(ctx, true);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     syncAnswerSizeOut();
@@ -627,14 +700,25 @@
       hd.dataset.h = h;
       node.appendChild(hd);
     }
+    const rh = document.createElement('div');
+    rh.className = 'rh';
+    rh.title = 'ドラッグで回転（ダブルクリックで0°に戻す）';
+    node.appendChild(rh);
     return node;
   }
+
+  const HANDLE_ANGLE = { n: 0, ne: 45, e: 90, se: 135, s: 180, sw: 225, w: 270, nw: 315 };
+  const RESIZE_CURSORS = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize'];
+
+  // distance (CSS px) from the box edge to the rotate knob; must match style.css
+  const rhDistance = () => (window.matchMedia('(pointer: coarse)').matches ? 36 : 30);
 
   function syncOverlay() {
     const ids = new Set(state.boxes.map((b) => b.id));
     for (const [id, node] of boxEls) {
       if (!ids.has(id)) { node.remove(); boxEls.delete(id); }
     }
+    const fw = el.frame.clientWidth, fh = el.frame.clientHeight;
     state.boxes.forEach((b, i) => {
       let node = boxEls.get(b.id);
       if (!node) { node = createBoxEl(b.id); boxEls.set(b.id, node); }
@@ -644,9 +728,43 @@
       node.style.top = b.y * viewScale + 'px';
       node.style.width = w + 'px';
       node.style.height = h + 'px';
-      node.classList.toggle('selected', b.id === state.sel);
+      node.style.transform = b.rot ? `rotate(${b.rot}deg)` : '';
+      const selected = b.id === state.sel;
+      node.classList.toggle('selected', selected);
       node.classList.toggle('small', w < 48 || h < 48);
+      if (!selected) return;
+
+      // put the rotate knob below the box when it would be off screen above it
+      const t = (b.rot || 0) * DEG;
+      const ccx = (b.x + b.w / 2) * viewScale, ccy = (b.y + b.h / 2) * viewScale;
+      const knobAt = (dir) => {
+        const d = dir * (h / 2 + rhDistance());
+        return { x: ccx - d * Math.sin(t), y: ccy + d * Math.cos(t) };
+      };
+      // (the stage clips anything more than its 16px padding outside the frame)
+      const visible = (p) => p.x >= 0 && p.x <= fw && p.y >= 0 && p.y <= fh;
+      const above = visible(knobAt(-1)), below = visible(knobAt(1));
+      node.classList.toggle('rh-below', !above && below);
+      node.classList.toggle('rh-inside', !above && !below);
+
+      // resize cursors follow the rotation
+      node.querySelectorAll('.h').forEach((hd) => {
+        const a = ((HANDLE_ANGLE[hd.dataset.h] + (b.rot || 0)) % 180 + 180) % 180;
+        hd.style.cursor = RESIZE_CURSORS[Math.round(a / 45) % 4];
+      });
     });
+  }
+
+  function showRotLabel(deg, clientX, clientY) {
+    const r = el.frame.getBoundingClientRect();
+    el.rotLabel.textContent = `${Math.round(deg)}°`;
+    el.rotLabel.style.left = clientX - r.left + 'px';
+    el.rotLabel.style.top = clientY - r.top + 'px';
+    el.rotLabel.hidden = false;
+  }
+
+  function hideRotLabel() {
+    el.rotLabel.hidden = true;
   }
 
   function showGuides(v, h) {
@@ -669,7 +787,7 @@
       x = clamp(x + step, 0, W - w);
       y = clamp(y + step, 0, H - h);
     }
-    const b = { id: newId(), ...styleForNewBox(), x, y, w, h };
+    const b = { id: newId(), ...styleForNewBox(), x, y, w, h, rot: 0 };
     state.boxes.push(b);
     state.sel = b.id;
     changed();
@@ -683,12 +801,9 @@
     if (!b) return;
     const step = Math.max(1, Math.round(minDim() * 0.04));
     const c = { ...b, id: newId() };
-    c.x = clamp(b.x + step, 0, state.imgW - b.w);
-    c.y = clamp(b.y + step, 0, state.imgH - b.h);
-    if (c.x === b.x && c.y === b.y) {
-      c.x = clamp(b.x - step, 0, state.imgW - b.w);
-      c.y = clamp(b.y - step, 0, state.imgH - b.h);
-    }
+    const { cx, cy } = centerOf(b);
+    setCenter(c, cx + step, cy + step);
+    if (c.x === b.x && c.y === b.y) setCenter(c, cx - step, cy - step);
     state.boxes.splice(state.boxes.indexOf(b) + 1, 0, c);
     state.sel = c.id;
     changed();
@@ -745,19 +860,21 @@
 
   function moveBox(b, o, dx, dy) {
     const W = state.imgW, H = state.imgH;
-    let x = o.x + dx, y = o.y + dy;
+    let cx = o.x + o.w / 2 + dx, cy = o.y + o.h / 2 + dy;
     const th = 8 / viewScale;
     let gv = false, gh = false;
-    if (Math.abs(x + o.w / 2 - W / 2) < th) { x = (W - o.w) / 2; gv = true; }
-    if (Math.abs(y + o.h / 2 - H / 2) < th) { y = (H - o.h) / 2; gh = true; }
-    b.x = Math.round(clamp(x, 0, W - o.w));
-    b.y = Math.round(clamp(y, 0, H - o.h));
+    if (Math.abs(cx - W / 2) < th) { cx = W / 2; gv = true; }
+    if (Math.abs(cy - H / 2) < th) { cy = H / 2; gh = true; }
+    setCenter(b, cx, cy);
     showGuides(gv, gh);
   }
 
+  const minBoxSize = () => Math.min(Math.max(8, 16 / viewScale), state.imgW, state.imgH);
+
   function resizeBox(b, o, mode, dx, dy) {
+    if (o.rot) { resizeRotated(b, o, mode, dx, dy); return; }
     const W = state.imgW, H = state.imgH;
-    const min = Math.min(Math.max(8, 16 / viewScale), W, H);
+    const min = minBoxSize();
     let x1 = o.x, y1 = o.y, x2 = o.x + o.w, y2 = o.y + o.h;
     if (mode.includes('w')) x1 = clamp(o.x + dx, 0, x2 - min);
     if (mode.includes('e')) x2 = clamp(x2 + dx, x1 + min, W);
@@ -769,12 +886,33 @@
     b.h = Math.round(y2) - b.y;
   }
 
+  // resize along the box's own (rotated) axes, keeping the opposite side in place
+  function resizeRotated(b, o, mode, dx, dy) {
+    const W = state.imgW, H = state.imgH;
+    const min = minBoxSize();
+    const cos = Math.cos(o.rot * DEG), sin = Math.sin(o.rot * DEG);
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
+    let l = -o.w / 2, r = o.w / 2, t = -o.h / 2, btm = o.h / 2;
+    if (mode.includes('w')) l = Math.min(l + lx, r - min);
+    if (mode.includes('e')) r = Math.max(r + lx, l + min);
+    if (mode.includes('n')) t = Math.min(t + ly, btm - min);
+    if (mode.includes('s')) btm = Math.max(btm + ly, t + min);
+    if (r - l > W) { if (mode.includes('w')) l = r - W; else r = l + W; }
+    if (btm - t > H) { if (mode.includes('n')) t = btm - H; else btm = t + H; }
+    const mx = (l + r) / 2, my = (t + btm) / 2;
+    b.w = Math.round(r - l);
+    b.h = Math.round(btm - t);
+    setCenter(b, o.x + o.w / 2 + mx * cos - my * sin, o.y + o.h / 2 + mx * sin + my * cos);
+  }
+
   function applyGeom(b, k, v) {
     const W = state.imgW, H = state.imgH;
-    if (k === 'x') b.x = clamp(v, 0, W - b.w);
-    if (k === 'y') b.y = clamp(v, 0, H - b.h);
-    if (k === 'w') { b.w = clamp(v, 1, W); b.x = clamp(b.x, 0, W - b.w); }
-    if (k === 'h') { b.h = clamp(v, 1, H); b.y = clamp(b.y, 0, H - b.h); }
+    if (k === 'x') b.x = v;
+    if (k === 'y') b.y = v;
+    if (k === 'w') b.w = clamp(v, 1, W);
+    if (k === 'h') b.h = clamp(v, 1, H);
+    clampBox(b);
   }
 
   function applyPreset(name) {
@@ -783,16 +921,16 @@
     const W = state.imgW, H = state.imgH;
     const m = Math.round(minDim() * 0.04);
     const bandHeight = clamp(Math.round(H * 0.2), 1, Math.max(1, H - m * 2));
+    const { cx, cy } = centerOf(b);
     switch (name) {
-      case 'center': b.x = Math.round((W - b.w) / 2); b.y = Math.round((H - b.h) / 2); break;
-      case 'hcenter': b.x = Math.round((W - b.w) / 2); break;
-      case 'vcenter': b.y = Math.round((H - b.h) / 2); break;
-      case 'top': b.x = m; b.y = m; b.w = Math.max(1, W - m * 2); b.h = bandHeight; break;
-      case 'bottom': b.x = m; b.w = Math.max(1, W - m * 2); b.h = bandHeight; b.y = H - bandHeight - m; break;
+      case 'center': setCenter(b, W / 2, H / 2); break;
+      case 'hcenter': setCenter(b, W / 2, cy); break;
+      case 'vcenter': setCenter(b, cx, H / 2); break;
+      // bands are horizontal by definition, so they also reset the rotation
+      case 'top': b.rot = 0; b.x = m; b.y = m; b.w = Math.max(1, W - m * 2); b.h = bandHeight; clampBox(b); break;
+      case 'bottom': b.rot = 0; b.x = m; b.w = Math.max(1, W - m * 2); b.h = bandHeight; b.y = H - bandHeight - m; clampBox(b); break;
       default: return;
     }
-    b.x = clamp(b.x, 0, W - b.w);
-    b.y = clamp(b.y, 0, H - b.h);
     changed();
     syncAll();
     commit();
@@ -811,8 +949,10 @@
   // ------------------------------------------------------------------
   let drag = null;
   let suppressClick = false;
+  let lastKnobTap = 0;
 
   el.boxLayer.addEventListener('pointerdown', (e) => {
+    if (drag) return; // a second finger is handled below (twist / pinch)
     const node = e.target.closest('.box');
     if (!node) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -825,44 +965,133 @@
     if (active && active !== document.body && typeof active.blur === 'function') active.blur();
     select(id);
     const handle = e.target.closest('.h');
+    const knob = e.target.closest('.rh');
     drag = {
       id,
-      mode: handle ? handle.dataset.h : 'move',
+      mode: knob ? 'rot' : handle ? handle.dataset.h : 'move',
       sx: e.clientX,
       sy: e.clientY,
-      o: { x: b.x, y: b.y, w: b.w, h: b.h },
+      lx: e.clientX, // latest position of this pointer
+      ly: e.clientY,
+      o: { x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot || 0 },
       moved: false,
       pid: e.pointerId,
+      touch: e.pointerType === 'touch',
     };
+    if (knob) {
+      const r = el.frame.getBoundingClientRect();
+      drag.ccx = r.left + (b.x + b.w / 2) * viewScale;
+      drag.ccy = r.top + (b.y + b.h / 2) * viewScale;
+      drag.a0 = Math.atan2(e.clientY - drag.ccy, e.clientX - drag.ccx);
+      document.body.classList.add('rotating');
+    }
   });
 
-  window.addEventListener('pointermove', (e) => {
-    if (!drag || e.pointerId !== drag.pid) return;
-    const ddx = e.clientX - drag.sx, ddy = e.clientY - drag.sy;
-    if (!drag.moved && Math.hypot(ddx, ddy) < 4) return;
-    drag.moved = true;
-    e.preventDefault();
+  // a second finger while the first one holds a box: twist to rotate, pinch to resize
+  window.addEventListener('pointerdown', (e) => {
+    if (!drag || !drag.touch || drag.mode === 'gesture') return;
+    if (e.pointerType !== 'touch' || e.pointerId === drag.pid) return;
     const b = state.boxes.find((o) => o.id === drag.id);
     if (!b) return;
-    if (drag.mode === 'move') moveBox(b, drag.o, ddx / viewScale, ddy / viewScale);
-    else resizeBox(b, drag.o, drag.mode, ddx / viewScale, ddy / viewScale);
+    e.preventDefault();
+    const p1 = { x: drag.lx, y: drag.ly };
+    const p2 = { x: e.clientX, y: e.clientY };
+    const { cx, cy } = centerOf(b);
+    drag.mode = 'gesture';
+    drag.moved = true;
+    drag.pts = new Map([[drag.pid, p1], [e.pointerId, p2]]);
+    drag.g = {
+      ang: Math.atan2(p2.y - p1.y, p2.x - p1.x),
+      dist: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+      mx: (p1.x + p2.x) / 2,
+      my: (p1.y + p2.y) / 2,
+      rot: b.rot || 0, w: b.w, h: b.h, cx, cy,
+    };
+    document.body.classList.remove('rotating');
+    showGuides(false, false);
+  }, { passive: false });
+
+  function rotateByKnob(b, e) {
+    const a = Math.atan2(e.clientY - drag.ccy, e.clientX - drag.ccx);
+    b.rot = snapAngle(normAngle(drag.o.rot + (a - drag.a0) / DEG), e.shiftKey);
+    setCenter(b, drag.o.x + drag.o.w / 2, drag.o.y + drag.o.h / 2);
+    showRotLabel(b.rot, e.clientX, e.clientY);
+  }
+
+  function applyGesture(b) {
+    const [p1, p2] = [...drag.pts.values()];
+    const g = drag.g;
+    const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+    const min = minBoxSize();
+    const s = clamp(dist / g.dist, Math.max(min / g.w, min / g.h), Math.min(state.imgW / g.w, state.imgH / g.h));
+    b.w = Math.round(g.w * s);
+    b.h = Math.round(g.h * s);
+    b.rot = snapAngle(normAngle(g.rot + (ang - g.ang) / DEG), false);
+    setCenter(b, g.cx + (mx - g.mx) / viewScale, g.cy + (my - g.my) / viewScale);
+    showRotLabel(b.rot, mx, my);
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const b = state.boxes.find((o) => o.id === drag.id);
+    if (drag.mode === 'gesture') {
+      if (!b || !drag.pts.has(e.pointerId)) return;
+      e.preventDefault();
+      drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      applyGesture(b);
+    } else {
+      if (e.pointerId !== drag.pid) return;
+      drag.lx = e.clientX;
+      drag.ly = e.clientY;
+      const ddx = e.clientX - drag.sx, ddy = e.clientY - drag.sy;
+      if (!drag.moved && Math.hypot(ddx, ddy) < 4) return;
+      drag.moved = true;
+      e.preventDefault();
+      if (!b) return;
+      if (drag.mode === 'move') moveBox(b, drag.o, ddx / viewScale, ddy / viewScale);
+      else if (drag.mode === 'rot') rotateByKnob(b, e);
+      else resizeBox(b, drag.o, drag.mode, ddx / viewScale, ddy / viewScale);
+    }
     changed();
     syncGeometryInputs();
+    syncRotInputs();
   }, { passive: false });
 
   function endDrag(e) {
-    if (!drag || e.pointerId !== drag.pid) return;
+    if (!drag) return;
+    if (drag.mode === 'gesture' ? !drag.pts.has(e.pointerId) : e.pointerId !== drag.pid) return;
     const d = drag;
-    drag = null;
+    drag = null; // when one finger of a twist lifts, the other one stops too
     showGuides(false, false);
+    hideRotLabel();
+    document.body.classList.remove('rotating');
     if (d.moved) {
       commit();
       suppressClick = true;
       setTimeout(() => { suppressClick = false; }, 0);
+    } else if (d.mode === 'rot' && e.type === 'pointerup') {
+      // double-click / double-tap on the knob resets the angle
+      const now = performance.now();
+      if (now - lastKnobTap < 400) {
+        lastKnobTap = 0;
+        const b = state.boxes.find((o) => o.id === d.id);
+        if (b && b.rot) {
+          setRot(b, 0);
+          changed();
+          syncAll();
+          commit();
+        }
+      } else {
+        lastKnobTap = now;
+      }
     }
   }
   window.addEventListener('pointerup', endDrag);
   window.addEventListener('pointercancel', endDrag);
+  // while a box is held, a second finger elsewhere on the stage must not pinch-zoom or scroll the page
+  el.stage.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false });
 
   el.stage.addEventListener('click', (e) => {
     if (suppressClick || !state.src) return;
@@ -969,11 +1198,20 @@
   function syncGeometryInputs(force) {
     const b = selBox();
     if (!b) return;
-    const pairs = [[el.gx, b.x, state.imgW - b.w], [el.gy, b.y, state.imgH - b.h], [el.gw, b.w, state.imgW], [el.gh, b.h, state.imgH]];
+    // X/Y are the top-left of the box before rotation, so they have no fixed range
+    const pairs = [[el.gx, b.x, null], [el.gy, b.y, null], [el.gw, b.w, state.imgW], [el.gh, b.h, state.imgH]];
     for (const [inp, v, max] of pairs) {
-      inp.max = String(max);
+      if (max == null) inp.removeAttribute('max'); else inp.max = String(max);
       if (force || document.activeElement !== inp) inp.value = String(v);
     }
+  }
+
+  function syncRotInputs() {
+    const b = selBox();
+    if (!b) return;
+    const deg = Math.round(b.rot || 0);
+    if (document.activeElement !== el.rot) el.rot.value = String(deg);
+    el.rotOut.textContent = `${deg}°`;
   }
 
   function syncAnswerSizeOut() {
@@ -1005,6 +1243,7 @@
       el.radiusOut.textContent = `${b.radius}%`;
       el.shadow.checked = b.shadow;
       syncGeometryInputs();
+      syncRotInputs();
     }
 
     const a = state.answer;
@@ -1059,7 +1298,7 @@
     ctx.setTransform(sx, 0, 0, sy, 0, 0);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(state.src, 0, 0, state.imgW, state.imgH);
-    for (const b of state.boxes) drawBox(ctx, b, sx);
+    drawBoxes(ctx, sx);
     drawAnswer(ctx, false);
     const blob = await new Promise((resolve, reject) => {
       c.toBlob((bl) => (bl ? resolve(bl) : reject(new Error('toBlob failed'))), type, 0.92);
@@ -1228,6 +1467,27 @@
       if (bt) applyPreset(bt.dataset.preset);
     });
 
+    // rotation
+    el.rot.addEventListener('input', () => {
+      const b = selBox();
+      if (!b) return;
+      setRot(b, Number(el.rot.value));
+      changed();
+      syncGeometryInputs();
+      el.rotOut.textContent = `${Math.round(b.rot)}°`;
+    });
+    el.rot.addEventListener('change', () => commit());
+    el.rotSteps.addEventListener('click', (e) => {
+      const bt = e.target.closest('button[data-rot]');
+      const b = selBox();
+      if (!bt || !b) return;
+      const v = bt.dataset.rot;
+      setRot(b, v === 'reset' ? 0 : (b.rot || 0) + Number(v));
+      changed();
+      syncAll();
+      commit();
+    });
+
     // answer space
     el.ansOn.addEventListener('change', () => {
       flushCommit();
@@ -1328,12 +1588,25 @@
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
       if (mod && key === 'd') { e.preventDefault(); duplicateSel(); return; }
       if (e.key === 'Escape') { select(null); return; }
+      // [ and ] rotate by 15° (Shift: 1°)
+      // (match the character, not the key position: JIS and US keyboards differ)
+      const rotDir = { '[': -1, '{': -1, ']': 1, '}': 1 }[e.key];
+      if (rotDir && !mod) {
+        e.preventDefault();
+        const step = (e.shiftKey ? 1 : 15) * rotDir;
+        setRot(b, (b.rot || 0) + step);
+        changed();
+        syncGeometryInputs();
+        syncRotInputs();
+        commitSoon();
+        return;
+      }
       const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       if (arrows[e.key]) {
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;
-        b.x = clamp(b.x + arrows[e.key][0] * step, 0, state.imgW - b.w);
-        b.y = clamp(b.y + arrows[e.key][1] * step, 0, state.imgH - b.h);
+        const { cx, cy } = centerOf(b);
+        setCenter(b, cx + arrows[e.key][0] * step, cy + arrows[e.key][1] * step);
         changed();
         syncGeometryInputs();
         commitSoon();

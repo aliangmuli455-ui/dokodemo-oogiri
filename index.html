@@ -56,6 +56,7 @@
           <div class="box-layer" id="boxLayer"></div>
           <div class="guide guide-v" id="guideV"></div>
           <div class="guide guide-h" id="guideH"></div>
+          <div class="rot-label" id="rotLabel" hidden></div>
         </div>
       </div>
     </section>
@@ -75,7 +76,7 @@
 
       <fieldset id="boxFields" disabled>
         <section class="card">
-          <h2>位置とサイズ <small>（画像のピクセル）</small></h2>
+          <h2>位置・サイズ・回転 <small>（画像のピクセル）</small></h2>
           <div class="xywh">
             <label>X<input type="number" id="gx" inputmode="numeric" step="1"></label>
             <label>Y<input type="number" id="gy" inputmode="numeric" step="1"></label>
@@ -88,6 +89,21 @@
             <button type="button" data-preset="vcenter">上下中央</button>
             <button type="button" data-preset="top">上の帯</button>
             <button type="button" data-preset="bottom">下の帯</button>
+          </div>
+          <div class="field">
+            <span class="label">回転</span>
+            <div class="range-row">
+              <input type="range" id="rot" min="-180" max="180" step="1" value="0" aria-label="回転の角度">
+              <output id="rotOut" for="rot">0°</output>
+            </div>
+            <div class="rot-steps" id="rotSteps">
+              <button type="button" data-rot="-90" aria-label="左に90度回す">↺ 90°</button>
+              <button type="button" data-rot="-15" aria-label="左に15度回す">↺ 15°</button>
+              <button type="button" data-rot="reset">0°に戻す</button>
+              <button type="button" data-rot="15" aria-label="右に15度回す">15° ↻</button>
+              <button type="button" data-rot="90" aria-label="右に90度回す">90° ↻</button>
+            </div>
+            <p class="field-note">枠の上の丸いつまみをドラッグしても回せます。スマホは2本指でひねるとOK（つまむと大きさも変わります）</p>
           </div>
         </section>
 
@@ -172,6 +188,7 @@
         <ol>
           <li>画像を選ぶ（タップ／ドラッグ＆ドロップ／貼り付け）</li>
           <li>赤枠の白い長方形をドラッグで移動、角や辺の丸ハンドルで大きさを変更（数値でも指定できます）</li>
+          <li>枠の上の丸いつまみをぐるっとドラッグすると回転（ダブルクリックで0°に戻る）。スマホは2本指でひねっても回せます</li>
           <li>回答も載せたいときは「回答欄」をオンにして、画像の下のスペースに書き込み</li>
           <li>「ダウンロード」で保存。スマホは「共有・保存」から写真アプリに保存できます</li>
         </ol>
@@ -179,6 +196,7 @@
           <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> 元に戻す　<kbd>Shift</kbd>を足すとやり直し</li>
           <li><kbd>Delete</kbd> 枠を削除　<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>D</kbd> 複製</li>
           <li><kbd>←↑↓→</kbd> 1px移動（<kbd>Shift</kbd>で10px）</li>
+          <li><kbd>[</kbd> <kbd>]</kbd> 15°ずつ回転（<kbd>Shift</kbd>で1°ずつ）。つまみを回すとき<kbd>Shift</kbd>で15°刻み</li>
           <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>S</kbd> ダウンロード　<kbd>Esc</kbd> 選択解除</li>
         </ul>
         <p class="sub">画像はこの端末の中だけで処理され、どこにも送信されません。作業内容はこのブラウザに自動で保存されます。</p>

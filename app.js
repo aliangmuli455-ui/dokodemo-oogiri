@@ -54,6 +54,9 @@
     'ansFields', 'ansCard', 'ansOn', 'ansBody', 'ansText', 'ansHeight', 'ansHeightOut', 'ansFontChips',
     'ansColorSw', 'ansBgSw', 'ansAlignSeg', 'ansAuto', 'ansSize', 'ansSizeOut',
     'format', 'download', 'share', 'toast',
+    'folder', 'strip', 'stripList', 'batchCard', 'batchCount', 'pickDir', 'dirName', 'dirNote',
+    'numOn', 'numStart', 'maxSide', 'autoBox', 'saveAll', 'closeBatch',
+    'batchName', 'bnNo', 'bnInput', 'bnExt', 'bnReset', 'prevItem', 'nextItem', 'saveNext',
   ].forEach((id) => { el[id] = $(id); });
 
   // ------------------------------------------------------------------
@@ -90,6 +93,28 @@
   const savedStyle = lsGet('oogiri.style');
   let lastStyle = savedStyle && savedStyle.style ? savedStyle.style : null;
   let lastStyleM = savedStyle && savedStyle.m ? savedStyle.m : 1000;
+
+  // まとめて作業: a list of images edited one after another and saved as NN_name.png
+  const batch = {
+    items: [], // { file, base, label, thumb, doc, visited, dirty, savedName, bad }
+    cur: -1,
+    dir: null, // FileSystemDirectoryHandle (Chrome / Edge)
+    busy: false,
+    loading: false,
+    exporting: false,
+  };
+  const BATCH_DEFAULT = { numOn: true, start: 1, maxSide: 1200, autoBox: true };
+  const batchOpts = (() => {
+    const o = lsGet('oogiri.batch') || {};
+    return {
+      numOn: o.numOn !== false,
+      start: clamp(Math.round(num(o.start, BATCH_DEFAULT.start)), 0, 99999),
+      maxSide: [0, 2000, 1600, 1200, 1000, 800].includes(o.maxSide) ? o.maxSide : BATCH_DEFAULT.maxSide,
+      autoBox: o.autoBox !== false,
+    };
+  })();
+  const inBatch = () => batch.items.length > 0;
+  const curItem = () => batch.items[batch.cur] || null;
 
   const selBox = () => state.boxes.find((b) => b.id === state.sel) || null;
   const minDim = () => Math.min(state.imgW, state.imgH) || 1000;
@@ -252,7 +277,7 @@
 
   let saveTimer = 0;
   function scheduleSave() {
-    if (!state.src) return;
+    if (!state.src || inBatch()) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { store.set('doc', docData()).catch(() => {}); }, 400);
   }
@@ -272,6 +297,7 @@
       const img = await store.get('image');
       if (!img || !img.buf) return;
       const doc = (await store.get('doc')) || {};
+      if (state.src || inBatch()) return; // the user already opened something
       await loadImage(new Blob([img.buf], { type: img.type }), img.name, {
         boxes: Array.isArray(doc.boxes) ? doc.boxes : [],
         sel: doc.sel,
@@ -348,7 +374,9 @@
   // ------------------------------------------------------------------
   // image loading
   // ------------------------------------------------------------------
-  async function loadImage(blob, name, restoreDoc) {
+  // opts.batch: part of まとめて作業 (no autosave, fewer toasts)
+  // opts.autoBox: false = start without a box; opts.answerOff: turn the answer space off
+  async function loadImage(blob, name, restoreDoc, opts = {}) {
     let url = URL.createObjectURL(blob);
     const img = new Image();
     img.src = url;
@@ -395,13 +423,15 @@
       const a = state.answer;
       a.text = '';
       if (prevW) a.fontSize = Math.max(4, Math.round(a.fontSize * (w / prevW)));
-      addBox(null, true);
+      if (opts.answerOff) a.enabled = false;
+      if (opts.autoBox !== false) addBox(null, true);
     }
     ensureFont(state.answer.font, state.answer.text);
     resetHistory();
     layoutStage();
     changed();
     syncAll();
+    if (opts.batch) return;
     if (!restoreDoc) saveImage(blob, name);
     if (resized) toast(`大きい画像なので ${w}×${h} に縮小しました`);
     else if (!restoreDoc && !lsGet('oogiri.rotHint')) {
@@ -651,6 +681,10 @@
     version++;
     scheduleRender();
     scheduleSave();
+    if (inBatch() && !batch.loading) {
+      const it = curItem();
+      if (it && !it.dirty) { it.dirty = true; syncBatchUI(); }
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1193,6 +1227,7 @@
     el.redo.disabled = hist.i >= hist.stack.length - 1;
     el.download.disabled = !has;
     el.share.disabled = !has;
+    el.saveNext.disabled = !has || batch.busy;
   }
 
   function syncGeometryInputs(force) {
@@ -1231,7 +1266,9 @@
     const b = selBox();
     el.boxFields.disabled = !b;
     el.noSel.hidden = !!b;
-    el.noSel.textContent = state.src ? '枠をタップすると位置やデザインを変えられます' : 'まずは画像を選んでください';
+    el.noSel.textContent = !state.src ? 'まずは画像を選んでください'
+      : state.boxes.length ? '枠をタップすると位置やデザインを変えられます'
+        : '隠したいところがあれば「追加」で枠を置けます';
     if (b) {
       syncSwatches(el.strokeSw, b.stroke);
       syncSwatches(el.fillSw, b.fill);
@@ -1280,12 +1317,15 @@
   let exportCache = null;
 
   async function getExportBlob(type) {
-    if (exportCache && exportCache.version === version && exportCache.type === type) return exportCache.blob;
+    const maxSide = inBatch() ? batchOpts.maxSide : 0;
+    if (exportCache && exportCache.version === version && exportCache.type === type && exportCache.maxSide === maxSide) return exportCache.blob;
     if (state.answer.enabled) await ensureFont(state.answer.font, state.answer.text);
     const v = version;
     const W = outW(), H = outH();
     // keep within the iOS canvas limit when the answer space makes the output larger
-    const s = Math.min(1, Math.sqrt(MAX_AREA / (W * H)));
+    let s = Math.min(1, Math.sqrt(MAX_AREA / (W * H)));
+    // まとめて作業: shrink (never enlarge) so the long side fits
+    if (maxSide) s = Math.min(s, maxSide / Math.max(W, H));
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(W * s));
     c.height = Math.max(1, Math.round(H * s));
@@ -1305,11 +1345,12 @@
     });
     c.width = 0;
     c.height = 0;
-    exportCache = { version: v, type, blob };
+    exportCache = { version: v, type, blob, maxSide };
     return blob;
   }
 
   function fileName(type) {
+    if (inBatch() && batch.cur >= 0) return fullName(batch.cur, type);
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -1395,6 +1436,628 @@
   }
 
   // ------------------------------------------------------------------
+  // まとめて作業 (batch): open a folder, edit each image, save as NN_name.png
+  // ------------------------------------------------------------------
+  const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
+  const isImageFile = (f) => !!f && !/^\./.test(f.name) && ((f.type || '').startsWith('image/') || IMAGE_EXT.test(f.name));
+  const extOf = (type) => (type === 'image/jpeg' ? 'jpg' : 'png');
+  // the original name without the extension and without a leading number like "05_"
+  const baseOf = (name) => String(name || '').replace(/\.[^.]+$/, '').replace(/^\d+[_\-\s.]+/, '').trim() || 'image';
+  const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[.\s]+/, '').trim().slice(0, 120);
+  const canPickDir = () => typeof window.showDirectoryPicker === 'function';
+  let shareOk = false;
+
+  function saveBatchOpts() { lsSet('oogiri.batch', batchOpts); }
+
+  function numFor(i) {
+    const last = batchOpts.start + batch.items.length - 1;
+    return String(batchOpts.start + i).padStart(Math.max(2, String(last).length), '0');
+  }
+
+  function stemFor(i) {
+    const it = batch.items[i];
+    const label = safeName(it.label) || it.base;
+    return batchOpts.numOn ? `${numFor(i)}_${label}` : label;
+  }
+
+  function fullName(i, type) { return `${stemFor(i)}.${extOf(type || el.format.value)}`; }
+
+  function isSaved(i) {
+    const it = batch.items[i];
+    return !!it && !it.dirty && it.savedName === fullName(i);
+  }
+
+  // unsaved edits or renames (untouched images lose nothing when the list is closed)
+  function hasUnsavedWork() {
+    return batch.items.some((it, i) => (it.dirty || it.label !== it.base) && !isSaved(i));
+  }
+
+  function makeItem(file) {
+    const base = baseOf(file.name);
+    return { file, base, label: base, thumb: URL.createObjectURL(file), doc: null, visited: false, dirty: false, savedName: '', bad: false };
+  }
+
+  function sortFiles(files) {
+    const key = (f) => f.webkitRelativePath || f.name;
+    return files.slice().sort((a, b) => key(a).localeCompare(key(b), 'ja', { numeric: true }));
+  }
+
+  // entry point for every way of opening images (picker, folder, drop, paste)
+  function openFiles(list, opts = {}) {
+    const all = [...(list || [])];
+    const files = all.filter(isImageFile);
+    if (!files.length) {
+      if (all.length) toast('画像が見つかりませんでした');
+      return;
+    }
+    if (!inBatch() && files.length === 1 && !opts.forceBatch) {
+      openFile(files[0]);
+      return;
+    }
+    const sorted = opts.keepOrder ? files : sortFiles(files);
+    if (inBatch()) {
+      const from = batch.items.length;
+      batch.items.push(...sorted.map(makeItem));
+      renderStrip();
+      go(from, true);
+      toast(`${sorted.length}枚を一覧に追加しました（全${batch.items.length}枚）`);
+      return;
+    }
+    batch.items = sorted.map(makeItem);
+    batch.cur = -1;
+    renderStrip();
+    go(0, true).then(() => {
+      if (inBatch()) toast(`${batch.items.length}枚を読み込みました。名前を確かめて「保存して次へ」`);
+    });
+  }
+
+  function currentDoc() {
+    return JSON.parse(JSON.stringify(docData()));
+  }
+
+  // remember the edits of the image on screen before switching away
+  function storeCurrentDoc() {
+    const it = curItem();
+    if (!it || !state.src) return;
+    flushCommit();
+    if (!it.visited && !it.doc) return; // only opened for export: keep it untouched
+    it.doc = currentDoc();
+  }
+
+  async function openItem(i, opts = {}) {
+    const it = batch.items[i];
+    if (!it) return false;
+    storeCurrentDoc();
+    batch.loading = true;
+    try {
+      const fresh = !it.doc;
+      await loadImage(it.file, it.file.name, it.doc, {
+        batch: true,
+        autoBox: !opts.export && batchOpts.autoBox,
+        answerOff: opts.export && fresh,
+      });
+      batch.cur = i;
+      it.bad = false;
+      if (!opts.export) it.visited = true;
+      return true;
+    } catch (err) {
+      console.warn(err);
+      it.bad = true;
+      if (!opts.export && !opts.quiet) toast(`「${it.file.name}」は読み込めませんでした`);
+      return false;
+    } finally {
+      batch.loading = false;
+      syncBatchUI();
+    }
+  }
+
+  // skipBad: try the following images until one can be read
+  async function go(i, skipBad) {
+    if (batch.busy || i < 0 || i >= batch.items.length || (i === batch.cur && state.src)) return;
+    batch.busy = true;
+    syncBatchUI();
+    try {
+      for (let j = i; j < batch.items.length; j++) {
+        if ((await openItem(j)) || !skipBad) break;
+      }
+    } finally {
+      batch.busy = false;
+      syncBatchUI();
+    }
+  }
+
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  async function ensureDirPermission() {
+    const d = batch.dir;
+    if (!d) return false;
+    if (!d.queryPermission) return true;
+    if ((await d.queryPermission({ mode: 'readwrite' })) === 'granted') return true;
+    return (await d.requestPermission({ mode: 'readwrite' })) === 'granted';
+  }
+
+  async function fileExists(name) {
+    try {
+      await batch.dir.getFileHandle(name);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function writeToDir(name, blob) {
+    const fh = await batch.dir.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(blob);
+    await w.close();
+  }
+
+  async function pickDir() {
+    if (!canPickDir()) return;
+    try {
+      batch.dir = await window.showDirectoryPicker({ id: 'oogiri-out', mode: 'readwrite' });
+      toast(`保存先：${batch.dir.name}`);
+    } catch (err) {
+      if (!err || err.name !== 'AbortError') {
+        console.warn(err);
+        toast('フォルダを選べませんでした');
+      }
+    }
+    syncBatchUI();
+  }
+
+  // save the image on screen; false when nothing was saved
+  async function saveCurrent() {
+    const it = curItem();
+    if (!it || !state.src) return false;
+    flushCommit();
+    const type = el.format.value;
+    const name = fullName(batch.cur, type);
+    const blob = await getExportBlob(type);
+    if (batch.dir) {
+      if (!(await ensureDirPermission())) {
+        toast('保存先フォルダへの書き込みが許可されませんでした');
+        return false;
+      }
+      if (it.savedName !== name && (await fileExists(name))
+        && !window.confirm(`保存先に「${name}」がもうあります。上書きしますか？`)) return false;
+      await writeToDir(name, blob);
+    } else {
+      downloadBlob(blob, name);
+    }
+    it.savedName = name;
+    it.dirty = false;
+    return true;
+  }
+
+  async function saveAndNext(fromName) {
+    if (!inBatch() || batch.busy || !state.src) return;
+    batch.busy = true;
+    syncBatchUI();
+    let moved = false;
+    try {
+      const name = fullName(batch.cur);
+      if (!(await saveCurrent())) return;
+      let next = batch.cur + 1;
+      let skipped = 0;
+      while (next < batch.items.length && !(moved = await openItem(next, { quiet: true }))) { next++; skipped++; }
+      if (moved) {
+        toast(`保存しました：${name}${skipped ? `（読み込めない画像を${skipped}枚とばしました）` : ''}`);
+      } else {
+        const left = batch.items.length - batch.items.filter((_, i) => isSaved(i)).length;
+        toast(left ? `保存しました：${name}（最後の画像です。未保存があと${left}枚）` : `保存しました：${name}（全部保存できました）`);
+      }
+    } catch (err) {
+      console.error(err);
+      toast('保存できませんでした');
+    } finally {
+      batch.busy = false;
+      syncBatchUI();
+    }
+    if (moved && fromName) {
+      el.bnInput.focus({ preventScroll: true });
+      el.bnInput.select();
+    }
+  }
+
+  // --- tiny ZIP writer (no compression; images are compressed already) ---
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(u8) {
+    let c = 0xffffffff;
+    for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function makeZip(files) {
+    const enc = new TextEncoder();
+    const d = new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const f of files) {
+      const crc = crc32(new Uint8Array(await f.blob.arrayBuffer()));
+      const nameB = enc.encode(f.name);
+      const size = f.blob.size;
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true);
+      lh.setUint16(4, 20, true);
+      lh.setUint16(6, 0x0800, true); // file names are UTF-8
+      lh.setUint16(8, 0, true);
+      lh.setUint16(10, time, true);
+      lh.setUint16(12, date, true);
+      lh.setUint32(14, crc, true);
+      lh.setUint32(18, size, true);
+      lh.setUint32(22, size, true);
+      lh.setUint16(26, nameB.length, true);
+      lh.setUint16(28, 0, true);
+      parts.push(lh, nameB, f.blob);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true);
+      ch.setUint16(4, 20, true);
+      ch.setUint16(6, 20, true);
+      ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true);
+      ch.setUint16(12, time, true);
+      ch.setUint16(14, date, true);
+      ch.setUint32(16, crc, true);
+      ch.setUint32(20, size, true);
+      ch.setUint32(24, size, true);
+      ch.setUint16(28, nameB.length, true);
+      ch.setUint32(42, offset, true);
+      central.push(ch, nameB);
+      offset += 30 + nameB.length + size;
+    }
+    const cdSize = central.reduce((n, x) => n + x.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, files.length, true);
+    end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  }
+
+  function zipName() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `matome_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.zip`;
+  }
+
+  function setSaveAllLabel(text) {
+    el.saveAll.querySelector('span').textContent = text;
+  }
+
+  async function saveAll() {
+    if (!inBatch() || batch.busy) return;
+    const type = el.format.value;
+    const targets = batch.items.map((_, i) => i);
+    const toDir = !!batch.dir;
+    if (toDir) {
+      if (!(await ensureDirPermission())) {
+        toast('保存先フォルダへの書き込みが許可されませんでした');
+        return;
+      }
+      const conflicts = [];
+      for (const i of targets) {
+        const name = fullName(i, type);
+        if (batch.items[i].savedName !== name && (await fileExists(name))) conflicts.push(name);
+      }
+      if (conflicts.length && !window.confirm(`保存先に同じ名前のファイルが${conflicts.length}個あります（例：${conflicts[0]}）。上書きしますか？\nキャンセルすると書き出しをやめます。`)) return;
+    }
+    batch.busy = true;
+    batch.exporting = true;
+    document.body.classList.add('exporting');
+    syncBatchUI();
+    storeCurrentDoc();
+    const back = batch.cur;
+    const zipFiles = [];
+    let done = 0;
+    let failed = 0;
+    try {
+      for (const [k, i] of targets.entries()) {
+        setSaveAllLabel(`書き出し中… ${k + 1} / ${targets.length}`);
+        if (!(await openItem(i, { export: true }))) { failed++; continue; }
+        const it = batch.items[i];
+        const name = fullName(i, type);
+        const blob = await getExportBlob(type);
+        if (toDir) {
+          await writeToDir(name, blob);
+          it.savedName = name;
+          it.dirty = false;
+        } else {
+          zipFiles.push({ name, blob, it });
+        }
+        done++;
+      }
+      if (!toDir && zipFiles.length) {
+        setSaveAllLabel('ZIP を作成中…');
+        downloadBlob(await makeZip(zipFiles), zipName());
+        for (const f of zipFiles) { f.it.savedName = f.name; f.it.dirty = false; }
+      }
+      const where = toDir ? `「${batch.dir.name}」に` : 'ZIP で';
+      toast(`${done}枚を${where}書き出しました${failed ? `（読み込めなかった${failed}枚は飛ばしました）` : ''}`);
+    } catch (err) {
+      console.error(err);
+      toast(`書き出しが途中で止まりました（${done}枚まで完了）`);
+    } finally {
+      if (back >= 0) await openItem(back);
+      batch.busy = false;
+      batch.exporting = false;
+      document.body.classList.remove('exporting');
+      setSaveAllLabel('全部まとめて書き出す');
+      syncBatchUI();
+    }
+  }
+
+  async function removeItem(i) {
+    if (batch.busy) return;
+    const it = batch.items[i];
+    if (!it) return;
+    if (batch.items.length === 1) { closeBatch(); return; }
+    if (i === batch.cur) {
+      const j = i < batch.items.length - 1 ? i + 1 : i - 1;
+      batch.busy = true;
+      try { await openItem(j); } finally { batch.busy = false; }
+      if (batch.cur !== j) return;
+    }
+    URL.revokeObjectURL(it.thumb);
+    batch.items.splice(i, 1);
+    if (batch.cur > i) batch.cur--;
+    renderStrip();
+    syncBatchUI();
+  }
+
+  function closeBatch() {
+    if (batch.busy) return;
+    if (hasUnsavedWork() && !window.confirm('保存していない変更があります。一覧を閉じますか？')) return;
+    const it = curItem();
+    batch.items.forEach((x) => URL.revokeObjectURL(x.thumb));
+    batch.items = [];
+    batch.cur = -1;
+    // the image on screen stays open as a normal single image
+    if (it && state.src) saveImage(it.file, it.file.name);
+    el.stripList.textContent = '';
+    syncBatchUI();
+    syncAll();
+  }
+
+  function renderStrip() {
+    const ol = el.stripList;
+    ol.textContent = '';
+    batch.items.forEach((it, i) => {
+      const li = document.createElement('li');
+      li.dataset.i = String(i);
+      const bt = document.createElement('button');
+      bt.type = 'button';
+      bt.className = 'thumb';
+      const img = document.createElement('img');
+      img.src = it.thumb;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      const no = document.createElement('span');
+      no.className = 'no';
+      bt.append(img, no);
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'thumb-x';
+      x.textContent = '×';
+      x.title = '一覧から外す（元の画像は消えません）';
+      x.setAttribute('aria-label', '一覧から外す');
+      li.append(bt, x);
+      ol.appendChild(li);
+    });
+    syncStrip();
+  }
+
+  function syncStrip() {
+    const nodes = el.stripList.children;
+    for (let i = 0; i < nodes.length; i++) {
+      const li = nodes[i];
+      const it = batch.items[i];
+      if (!it) continue;
+      const cur = i === batch.cur;
+      li.classList.toggle('cur', cur);
+      li.classList.toggle('saved', isSaved(i));
+      li.classList.toggle('bad', it.bad);
+      const name = fullName(i);
+      li.firstChild.title = name + (it.bad ? '（読み込めません）' : '');
+      if (cur) li.firstChild.setAttribute('aria-current', 'true');
+      else li.firstChild.removeAttribute('aria-current');
+      const no = li.firstChild.lastChild;
+      const text = stemFor(i);
+      if (no.textContent !== text) no.textContent = text;
+    }
+  }
+
+  let lastScrolled = -1;
+  let nameShownFor = null; // the item whose name is in the name field
+  function syncBatchUI() {
+    const on = inBatch();
+    document.body.classList.toggle('batch', on);
+    el.strip.hidden = !on;
+    el.batchCard.hidden = !on;
+    el.batchName.hidden = !on;
+    el.prevItem.hidden = !on;
+    el.nextItem.hidden = !on;
+    el.saveNext.hidden = !on;
+    el.download.hidden = on;
+    el.share.hidden = on || !shareOk;
+    if (!on) { lastScrolled = -1; nameShownFor = null; return; }
+
+    const it = curItem();
+    const n = batch.items.length;
+    el.bnNo.textContent = batchOpts.numOn && batch.cur >= 0 ? `${numFor(batch.cur)}_` : '';
+    // refresh the field when the image changed, even while it has focus
+    if (document.activeElement !== el.bnInput || nameShownFor !== it) el.bnInput.value = it ? it.label : '';
+    nameShownFor = it;
+    el.bnInput.placeholder = it ? it.base : '';
+    el.bnInput.disabled = !it || batch.exporting;
+    el.bnExt.textContent = `.${extOf(el.format.value)}`;
+    el.bnReset.hidden = !it || it.label === it.base;
+    el.prevItem.disabled = batch.busy || batch.cur <= 0;
+    el.nextItem.disabled = batch.busy || batch.cur >= n - 1;
+    el.saveNext.disabled = batch.busy || !state.src;
+    el.saveNext.querySelector('span').textContent = batch.cur >= n - 1 ? '保存' : '保存して次へ';
+    el.saveAll.disabled = batch.busy;
+    el.closeBatch.disabled = batch.busy;
+    el.pickDir.disabled = batch.busy;
+
+    const saved = batch.items.filter((_, i) => isSaved(i)).length;
+    el.batchCount.textContent = `${batch.cur + 1}枚目 / 全${n}枚・保存済み ${saved}枚`;
+    if (!canPickDir()) {
+      el.pickDir.hidden = true;
+      el.dirName.textContent = 'ダウンロードフォルダ';
+      el.dirNote.textContent = 'このブラウザは1枚ずつダウンロードします。「全部まとめて書き出す」は ZIP になります。保存先を選ぶ機能は Chrome・Edge（パソコン）で使えます。';
+    } else if (batch.dir) {
+      el.dirName.textContent = `📁 ${batch.dir.name}`;
+      el.dirNote.textContent = 'このフォルダに直接保存します。';
+    } else {
+      el.dirName.textContent = '未選択（ダウンロードフォルダ）';
+      el.dirNote.textContent = '選ばないときは1枚ずつダウンロード、「全部まとめて書き出す」は ZIP になります。';
+    }
+    el.numOn.checked = batchOpts.numOn;
+    if (document.activeElement !== el.numStart) el.numStart.value = String(batchOpts.start);
+    el.numStart.disabled = !batchOpts.numOn;
+    el.maxSide.value = String(batchOpts.maxSide);
+    el.autoBox.checked = batchOpts.autoBox;
+
+    syncStrip();
+    if (batch.cur !== lastScrolled && batch.cur >= 0) {
+      lastScrolled = batch.cur;
+      const node = el.stripList.children[batch.cur];
+      if (node) node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
+  // read a dropped folder (Chrome / Edge / Safari / Firefox all support entries)
+  async function filesFromDrop(dt) {
+    const files = [...dt.files];
+    const entries = [...(dt.items || [])]
+      .map((item) => (item.kind === 'file' && item.webkitGetAsEntry ? item.webkitGetAsEntry() : null))
+      .filter(Boolean);
+    if (!entries.some((en) => en.isDirectory)) return files;
+    const out = [];
+    const walk = async (entry, depth) => {
+      if (entry.isFile) {
+        try {
+          const f = await new Promise((resolve, reject) => entry.file(resolve, reject));
+          // keep the folder path for sorting
+          Object.defineProperty(f, 'webkitRelativePath', { value: entry.fullPath.replace(/^\//, ''), configurable: true });
+          out.push(f);
+        } catch { /* skip unreadable files */ }
+        return;
+      }
+      if (!entry.isDirectory || depth > 4) return;
+      const reader = entry.createReader();
+      for (;;) {
+        const chunk = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!chunk.length) break;
+        for (const e of chunk) await walk(e, depth + 1);
+      }
+    };
+    for (const en of entries) await walk(en, 0);
+    return out;
+  }
+
+  function wireBatch() {
+    el.folder.addEventListener('change', () => {
+      const files = [...(el.folder.files || [])];
+      el.folder.value = '';
+      openFiles(files, { forceBatch: true });
+    });
+    el.stripList.addEventListener('click', (e) => {
+      const li = e.target.closest('li');
+      if (!li) return;
+      const i = Number(li.dataset.i);
+      if (e.target.closest('.thumb-x')) removeItem(i);
+      else go(i);
+    });
+    el.prevItem.addEventListener('click', () => go(batch.cur - 1));
+    el.nextItem.addEventListener('click', () => go(batch.cur + 1));
+    el.saveNext.addEventListener('click', () => saveAndNext(false));
+    el.saveAll.addEventListener('click', saveAll);
+    el.closeBatch.addEventListener('click', closeBatch);
+    el.pickDir.addEventListener('click', pickDir);
+
+    el.bnInput.addEventListener('input', () => {
+      const it = curItem();
+      if (!it) return;
+      it.label = el.bnInput.value;
+      syncBatchUI();
+    });
+    el.bnInput.addEventListener('blur', () => {
+      const it = curItem();
+      if (it && !safeName(it.label)) { it.label = it.base; syncBatchUI(); }
+    });
+    el.bnInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        saveAndNext(true);
+      }
+    });
+    el.bnReset.addEventListener('click', () => {
+      const it = curItem();
+      if (!it) return;
+      it.label = it.base;
+      el.bnInput.value = it.base;
+      syncBatchUI();
+    });
+
+    el.numOn.addEventListener('change', () => {
+      batchOpts.numOn = el.numOn.checked;
+      saveBatchOpts();
+      syncBatchUI();
+    });
+    el.numStart.addEventListener('input', () => {
+      if (el.numStart.value === '') return;
+      const v = Math.round(Number(el.numStart.value));
+      if (!Number.isFinite(v)) return;
+      batchOpts.start = clamp(v, 0, 99999);
+      saveBatchOpts();
+      syncBatchUI();
+    });
+    el.numStart.addEventListener('change', () => { el.numStart.value = String(batchOpts.start); });
+    el.maxSide.addEventListener('change', () => {
+      batchOpts.maxSide = Number(el.maxSide.value) || 0;
+      saveBatchOpts();
+    });
+    el.autoBox.addEventListener('change', () => {
+      batchOpts.autoBox = el.autoBox.checked;
+      saveBatchOpts();
+    });
+    el.format.addEventListener('change', syncBatchUI);
+
+    window.addEventListener('beforeunload', (e) => {
+      if (inBatch() && hasUnsavedWork()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------
   // toast
   // ------------------------------------------------------------------
   let toastTimer = 0;
@@ -1420,9 +2083,11 @@
     });
 
     el.file.addEventListener('change', () => {
-      openFile(el.file.files && el.file.files[0]);
+      const files = [...(el.file.files || [])];
       el.file.value = '';
+      openFiles(files);
     });
+    wireBatch();
 
     // toolbar
     el.addBox.addEventListener('click', () => addBox(null));
@@ -1535,7 +2200,8 @@
     if (fmt === 'image/png' || fmt === 'image/jpeg') el.format.value = fmt;
     el.format.addEventListener('change', () => lsSet('oogiri.format', el.format.value));
     el.download.addEventListener('click', download);
-    if (canShareFiles()) {
+    shareOk = canShareFiles();
+    if (shareOk) {
       el.share.hidden = false;
       el.share.addEventListener('click', share);
     }
@@ -1560,17 +2226,20 @@
       e.preventDefault();
       depth = 0;
       el.stage.classList.remove('dragover');
-      const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/')) || e.dataTransfer.files[0];
-      openFile(f);
+      if (batch.exporting) return;
+      filesFromDrop(e.dataTransfer).then((files) => openFiles(files)).catch((err) => {
+        console.warn(err);
+        toast('読み込めませんでした');
+      });
     });
 
     // paste
     window.addEventListener('paste', (e) => {
       const files = e.clipboardData ? [...e.clipboardData.files] : [];
       const f = files.find((x) => x.type.startsWith('image/'));
-      if (!f) return;
+      if (!f || batch.exporting) return;
       e.preventDefault();
-      openFile(f);
+      openFiles([f]);
     });
 
     // keyboard
@@ -1579,7 +2248,17 @@
       const typing = t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
-      if (mod && key === 's') { e.preventDefault(); download(); return; }
+      if (batch.exporting) { if (mod && key === 's') e.preventDefault(); return; }
+      if (mod && key === 's') {
+        e.preventDefault();
+        if (inBatch()) saveAndNext(t === el.bnInput); else download();
+        return;
+      }
+      if (inBatch() && (e.key === 'PageDown' || e.key === 'PageUp') && (!typing || t === el.bnInput)) {
+        e.preventDefault();
+        go(batch.cur + (e.key === 'PageDown' ? 1 : -1));
+        return;
+      }
       if (typing) return;
       if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (mod && key === 'y') { e.preventDefault(); redo(); return; }
@@ -1618,6 +2297,7 @@
 
     resetHistory();
     syncAll();
+    syncBatchUI();
     restore();
 
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {

@@ -1,7 +1,7 @@
 // Service worker: offline support for どこでも大喜利くん！
 // App files are network-first (so updates show up right away) with a cache fallback.
 // Google Fonts are cached on first use.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL_CACHE = `oogiri-shell-${VERSION}`;
 const FONT_CACHE = 'oogiri-fonts';
 const SHELL = [

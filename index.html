@@ -31,12 +31,19 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
   </svg>
 
   <header class="topbar">
     <h1 class="logo"><span class="logo-mark" aria-hidden="true">大</span>どこでも大喜利くん！</h1>
-    <label class="btn-pill" for="file"><svg class="ic"><use href="#i-image"/></svg><span>画像をえらぶ</span></label>
-    <input id="file" type="file" accept="image/*" hidden>
+    <div class="top-actions">
+      <label class="btn-pill" for="file"><svg class="ic"><use href="#i-image"/></svg><span>画像をえらぶ</span></label>
+      <label class="btn-pill" for="folder" title="フォルダの画像をまとめて開く"><svg class="ic"><use href="#i-folder"/></svg><span>フォルダ</span></label>
+    </div>
+    <input id="file" type="file" accept="image/*" multiple hidden>
+    <input id="folder" type="file" webkitdirectory multiple hidden>
   </header>
 
   <main class="layout">
@@ -44,9 +51,10 @@
       <div class="empty" id="empty">
         <div class="mock" aria-hidden="true"><span class="mock-box"></span></div>
         <h2>画像を選んでスタート</h2>
-        <p>画像の隠したいところに赤枠の白い長方形を置いて、大喜利のお題画像が作れます。<br>タップして選ぶ・ドラッグ＆ドロップ・貼り付け（Ctrl+V）で読み込めます。</p>
+        <p>画像の隠したいところに赤枠の白い長方形を置いて、大喜利のお題画像が作れます。<br>タップして選ぶ・ドラッグ＆ドロップ・貼り付け（Ctrl+V）で読み込めます。<br>何枚かまとめて選ぶか、フォルダごと開くと「まとめて作業」になります。</p>
         <div class="empty-actions">
           <label class="btn-big" for="file"><svg class="ic"><use href="#i-image"/></svg>画像をえらぶ</label>
+          <label class="btn-big alt" for="folder"><svg class="ic"><use href="#i-folder"/></svg>フォルダをまとめて開く</label>
         </div>
       </div>
       <div class="frame" id="frame" hidden>
@@ -61,7 +69,44 @@
       </div>
     </section>
 
+    <nav class="strip" id="strip" aria-label="画像の一覧" hidden>
+      <ol id="stripList"></ol>
+    </nav>
+
     <aside class="panel" id="panel" aria-label="編集パネル">
+      <section class="card batch-card" id="batchCard" hidden>
+        <h2>まとめて作業 <small id="batchCount"></small></h2>
+        <div class="field">
+          <span class="label">保存先</span>
+          <div class="dir-row">
+            <button class="tool" id="pickDir" type="button"><svg class="ic"><use href="#i-folder"/></svg><span>フォルダを選ぶ</span></button>
+            <span class="dir-name" id="dirName"></span>
+          </div>
+          <p class="field-note" id="dirNote"></p>
+        </div>
+        <div class="field num-row">
+          <label class="check"><input type="checkbox" id="numOn">先頭に番号をつける</label>
+          <label class="num-start">開始番号<input type="number" id="numStart" inputmode="numeric" min="0" max="99999" step="1"></label>
+        </div>
+        <div class="field">
+          <label class="label" for="maxSide">大きさ（長い辺）</label>
+          <select id="maxSide">
+            <option value="0">元のまま</option>
+            <option value="2000">2000px まで</option>
+            <option value="1600">1600px まで</option>
+            <option value="1200">1200px まで</option>
+            <option value="1000">1000px まで</option>
+            <option value="800">800px まで</option>
+          </select>
+          <p class="field-note">大きい画像だけ縮めます（小さい画像は引き伸ばしません）</p>
+        </div>
+        <label class="check field"><input type="checkbox" id="autoBox">開いた画像に枠を1つ置く</label>
+        <div class="batch-actions">
+          <button class="tool primary" id="saveAll" type="button"><svg class="ic"><use href="#i-download"/></svg><span>全部まとめて書き出す</span></button>
+          <button class="tool" id="closeBatch" type="button"><span>一覧を閉じる</span></button>
+        </div>
+      </section>
+
       <div class="toolbar" role="toolbar" aria-label="枠の操作">
         <button class="tool primary" id="addBox" type="button" disabled><svg class="ic"><use href="#i-plus"/></svg><span><span class="wide-only">枠を</span>追加</span></button>
         <button class="tool" id="dupBox" type="button" disabled title="複製 (Ctrl+D)"><svg class="ic"><use href="#i-copy"/></svg><span>複製</span></button>
@@ -192,24 +237,37 @@
           <li>回答も載せたいときは「回答欄」をオンにして、画像の下のスペースに書き込み</li>
           <li>「ダウンロード」で保存。スマホは「共有・保存」から写真アプリに保存できます</li>
         </ol>
+        <p class="sub"><b>まとめて作業</b>：フォルダごと開く（または何枚か選ぶ・ドロップする）と、下に一覧が出ます。名前を確認して「保存して次へ」を押していけば、<code>01_元の名前.png</code> のように番号つきで保存されます。名前は欄で書き換えられます。保存先フォルダを選ぶと（Chrome・Edge）そこへ直接書き込み、選ばないときは1枚ずつダウンロード、「全部まとめて書き出す」は ZIP になります。</p>
         <ul class="keys">
           <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> 元に戻す　<kbd>Shift</kbd>を足すとやり直し</li>
           <li><kbd>Delete</kbd> 枠を削除　<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>D</kbd> 複製</li>
           <li><kbd>←↑↓→</kbd> 1px移動（<kbd>Shift</kbd>で10px）</li>
           <li><kbd>[</kbd> <kbd>]</kbd> 15°ずつ回転（<kbd>Shift</kbd>で1°ずつ）。つまみを回すとき<kbd>Shift</kbd>で15°刻み</li>
-          <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>S</kbd> ダウンロード　<kbd>Esc</kbd> 選択解除</li>
+          <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>S</kbd> ダウンロード（まとめて作業中は「保存して次へ」）　<kbd>Esc</kbd> 選択解除</li>
+          <li>まとめて作業中：名前の欄で <kbd>Enter</kbd> 保存して次へ　<kbd>PageUp</kbd> / <kbd>PageDown</kbd> 前・次の画像</li>
         </ul>
         <p class="sub">画像はこの端末の中だけで処理され、どこにも送信されません。作業内容はこのブラウザに自動で保存されます。</p>
       </details>
     </aside>
 
     <div class="dock" id="dock">
-      <select id="format" aria-label="保存形式">
-        <option value="image/png">PNG</option>
-        <option value="image/jpeg">JPEG</option>
-      </select>
-      <button class="btn-big" id="download" type="button" disabled><svg class="ic"><use href="#i-download"/></svg><span>ダウンロード</span></button>
-      <button class="btn-big alt" id="share" type="button" hidden disabled><svg class="ic"><use href="#i-share"/></svg><span>共有・保存</span></button>
+      <div class="bn" id="batchName" hidden>
+        <span class="bn-no" id="bnNo"></span>
+        <input id="bnInput" type="text" enterkeyhint="next" autocomplete="off" spellcheck="false" aria-label="保存する名前">
+        <span class="bn-ext" id="bnExt"></span>
+        <button class="bn-reset" id="bnReset" type="button" title="元のファイル名に戻す" aria-label="元のファイル名に戻す"><svg class="ic"><use href="#i-undo"/></svg></button>
+      </div>
+      <div class="dock-row">
+        <select id="format" aria-label="保存形式">
+          <option value="image/png">PNG</option>
+          <option value="image/jpeg">JPEG</option>
+        </select>
+        <button class="btn-big" id="download" type="button" disabled><svg class="ic"><use href="#i-download"/></svg><span>ダウンロード</span></button>
+        <button class="btn-big alt" id="share" type="button" hidden disabled><svg class="ic"><use href="#i-share"/></svg><span>共有・保存</span></button>
+        <button class="nav-btn" id="prevItem" type="button" hidden aria-label="前の画像" title="前の画像 (PageUp)"><svg class="ic"><use href="#i-prev"/></svg></button>
+        <button class="nav-btn" id="nextItem" type="button" hidden aria-label="次の画像（保存しない）" title="次の画像・保存しない (PageDown)"><svg class="ic"><use href="#i-next"/></svg></button>
+        <button class="btn-big" id="saveNext" type="button" hidden disabled><svg class="ic"><use href="#i-download"/></svg><span>保存して次へ</span></button>
+      </div>
     </div>
   </main>
 

@@ -185,13 +185,37 @@
     return { ex: (b.w * c + b.h * s) / 2, ey: (b.w * s + b.h * c) / 2 };
   }
 
-  // place the box center at (cx, cy), keeping its bounding box inside the
-  // image (or, if it is bigger than the image, keeping the image covered)
+  // big enough for a tilted box to cover the whole image from anywhere on it
+  const maxBoxSize = () => Math.round(Math.hypot(state.imgW, state.imgH) * 2) || 1;
+
+  // Place the box center at (cx, cy). A box may stick out of the image (the
+  // outside part is simply not painted), but a small part of it always stays
+  // on the image so it can't get lost: it has to touch the image rect shrunk
+  // by `g`. Separating axis test; push back along the most separated axis.
   function setCenter(b, cx, cy) {
     const W = state.imgW, H = state.imgH;
+    const g = Math.min(minDim() * 0.08, b.w, b.h);
+    const rx = W / 2 - g, ry = H / 2 - g;
     const { ex, ey } = extents(b);
-    cx = clamp(cx, Math.min(ex, W - ex), Math.max(ex, W - ex));
-    cy = clamp(cy, Math.min(ey, H - ey), Math.max(ey, H - ey));
+    const t = (b.rot || 0) * DEG;
+    const c = Math.cos(t), s = Math.sin(t), ac = Math.abs(c), as = Math.abs(s);
+    const axes = [
+      [1, 0, rx + ex],
+      [0, 1, ry + ey],
+      [c, s, b.w / 2 + rx * ac + ry * as],
+      [-s, c, b.h / 2 + rx * as + ry * ac],
+    ];
+    for (let i = 0; i < 16; i++) {
+      let gap = 0.01, px = 0, py = 0;
+      for (const [ux, uy, reach] of axes) {
+        const d = (cx - W / 2) * ux + (cy - H / 2) * uy;
+        const over = Math.abs(d) - reach;
+        if (over > gap) { gap = over; px = -Math.sign(d) * over * ux; py = -Math.sign(d) * over * uy; }
+      }
+      if (!px && !py) break;
+      cx += px;
+      cy += py;
+    }
     b.x = Math.round(cx - b.w / 2);
     b.y = Math.round(cy - b.h / 2);
   }
@@ -211,12 +235,12 @@
 
   function sanitizeBox(o) {
     if (!o || typeof o !== 'object') return null;
-    const W = state.imgW, H = state.imgH;
+    const max = maxBoxSize();
     const b = {
       id: typeof o.id === 'string' && o.id ? o.id : newId(),
       ...sanitizeStyle(o, defaultStyle()),
-      w: clamp(Math.round(num(o.w, W * 0.45)), 1, W),
-      h: clamp(Math.round(num(o.h, H * 0.3)), 1, H),
+      w: clamp(Math.round(num(o.w, state.imgW * 0.45)), 1, max),
+      h: clamp(Math.round(num(o.h, state.imgH * 0.3)), 1, max),
       rot: normAngle(clamp(num(o.rot, 0), -360, 360)),
     };
     b.x = Math.round(num(o.x, 0));
@@ -599,7 +623,7 @@
     ctx.restore();
   }
 
-  // boxes never paint outside the image (e.g. a rotated corner over the answer space)
+  // boxes may stick out of the image; only the part on the image is painted
   function drawBoxes(ctx, scale) {
     ctx.save();
     ctx.beginPath();
@@ -752,7 +776,7 @@
     for (const [id, node] of boxEls) {
       if (!ids.has(id)) { node.remove(); boxEls.delete(id); }
     }
-    const fw = el.frame.clientWidth, fh = el.frame.clientHeight;
+    const view = viewRect();
     state.boxes.forEach((b, i) => {
       let node = boxEls.get(b.id);
       if (!node) { node = createBoxEl(b.id); boxEls.set(b.id, node); }
@@ -765,28 +789,113 @@
       node.style.transform = b.rot ? `rotate(${b.rot}deg)` : '';
       const selected = b.id === state.sel;
       node.classList.toggle('selected', selected);
-      node.classList.toggle('small', w < 48 || h < 48);
-      if (!selected) return;
-
-      // put the rotate knob below the box when it would be off screen above it
-      const t = (b.rot || 0) * DEG;
-      const ccx = (b.x + b.w / 2) * viewScale, ccy = (b.y + b.h / 2) * viewScale;
-      const knobAt = (dir) => {
-        const d = dir * (h / 2 + rhDistance());
-        return { x: ccx - d * Math.sin(t), y: ccy + d * Math.cos(t) };
-      };
-      // (the stage clips anything more than its 16px padding outside the frame)
-      const visible = (p) => p.x >= 0 && p.x <= fw && p.y >= 0 && p.y <= fh;
-      const above = visible(knobAt(-1)), below = visible(knobAt(1));
-      node.classList.toggle('rh-below', !above && below);
-      node.classList.toggle('rh-inside', !above && !below);
-
-      // resize cursors follow the rotation
-      node.querySelectorAll('.h').forEach((hd) => {
-        const a = ((HANDLE_ANGLE[hd.dataset.h] + (b.rot || 0)) % 180 + 180) % 180;
-        hd.style.cursor = RESIZE_CURSORS[Math.round(a / 45) % 4];
-      });
+      // the part outside the image is invisible, so it must not catch taps either
+      node.style.clipPath = selected ? '' : imageClipPath(b);
+      if (selected) placeHandles(node, b, view);
     });
+  }
+
+  // the stage area where handles can be reached, in frame coordinates (CSS px)
+  function viewRect() {
+    const m = 12;
+    const ox = el.frame.offsetLeft, oy = el.frame.offsetTop;
+    return { x0: m - ox, y0: m - oy, x1: el.stage.clientWidth - ox - m, y1: el.stage.clientHeight - oy - m };
+  }
+
+  // the image rect as a clip-path in the box's own coordinates ('' if the box is fully on the image)
+  function imageClipPath(b) {
+    const { cx, cy } = centerOf(b);
+    const { ex, ey } = extents(b);
+    const W = state.imgW, H = state.imgH;
+    if (cx - ex >= -1 && cy - ey >= -1 && cx + ex <= W + 1 && cy + ey <= H + 1) return '';
+    const t = (b.rot || 0) * DEG, c = Math.cos(t), s = Math.sin(t);
+    const pts = [[0, 0], [W, 0], [W, H], [0, H]].map(([x, y]) => {
+      const dx = x - cx, dy = y - cy;
+      const lx = (dx * c + dy * s + b.w / 2) * viewScale, ly = (-dx * s + dy * c + b.h / 2) * viewScale;
+      return `${lx.toFixed(1)}px ${ly.toFixed(1)}px`;
+    });
+    return `polygon(${pts.join(',')})`;
+  }
+
+  // middle (0-1) of the part of segment p-q that lies inside rect r, or null
+  function visibleMiddle(p, q, r) {
+    const dx = q.x - p.x, dy = q.y - p.y;
+    let s0 = 0, s1 = 1;
+    for (const [d, lo, hi] of [[dx, r.x0 - p.x, r.x1 - p.x], [dy, r.y0 - p.y, r.y1 - p.y]]) {
+      if (Math.abs(d) < 1e-6) {
+        if (lo > 0 || hi < 0) return null;
+      } else {
+        s0 = Math.max(s0, Math.min(lo / d, hi / d));
+        s1 = Math.min(s1, Math.max(lo / d, hi / d));
+      }
+    }
+    return s0 <= s1 ? (s0 + s1) / 2 : null;
+  }
+
+  // Handles of a box that sticks out of the stage slide along their side into
+  // the visible part, so the box can still be resized and rotated.
+  function placeHandles(node, b, view) {
+    const hw = (b.w * viewScale) / 2, hh = (b.h * viewScale) / 2;
+    const t = (b.rot || 0) * DEG, c = Math.cos(t), s = Math.sin(t);
+    const ox = (b.x + b.w / 2) * viewScale, oy = (b.y + b.h / 2) * viewScale;
+    const world = (lx, ly) => ({ x: ox + lx * c - ly * s, y: oy + lx * s + ly * c });
+    const inView = (p) => p.x >= view.x0 && p.x <= view.x1 && p.y >= view.y0 && p.y <= view.y1;
+    const active = drag && drag.id === b.id ? drag.mode : null;
+
+    // small boxes only get corner handles, unless every corner is out of view
+    const corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+    const cornerVisible = corners.some(([x, y]) => inView(world(x, y)));
+    node.classList.toggle('small', (hw < 24 || hh < 24) && cornerVisible);
+
+    // sides: [handle, corner a, corner b, outward normal, knob rotation]
+    const sides = [
+      ['n', corners[0], corners[1], [0, -1], 0],
+      ['s', corners[3], corners[2], [0, 1], 180],
+      ['e', corners[1], corners[2], [1, 0], 90],
+      ['w', corners[0], corners[3], [-1, 0], -90],
+    ].map(([h, p, q, normal, turn]) => {
+      const m = visibleMiddle(world(...p), world(...q), view);
+      const at = m == null ? null : [p[0] + (q[0] - p[0]) * m, p[1] + (q[1] - p[1]) * m];
+      return { h, m, at, normal, turn };
+    });
+    for (const { h, m } of sides) {
+      const hd = node.querySelector(`.h[data-h="${h}"]`);
+      if (h === active) continue; // never move or hide the handle being dragged
+      hd.style.display = m == null ? 'none' : '';
+      const pos = m == null ? '' : `${(m * 100).toFixed(2)}%`;
+      if (h === 'n' || h === 's') hd.style.left = pos; else hd.style.top = pos;
+    }
+
+    // resize cursors follow the rotation
+    node.querySelectorAll('.h').forEach((hd) => {
+      const a = ((HANDLE_ANGLE[hd.dataset.h] + (b.rot || 0)) % 180 + 180) % 180;
+      hd.style.cursor = RESIZE_CURSORS[Math.round(a / 45) % 4];
+    });
+
+    // rotate knob: outside a visible side (top first), else inside one, else on the box itself
+    if (active === 'rot') return; // it follows the pointer while it is being dragged
+    const dist = rhDistance();
+    let spot = null;
+    for (const dir of [1, -1]) {
+      for (const { at, normal, turn } of sides) {
+        if (!at) continue;
+        const lx = at[0] + normal[0] * dist * dir, ly = at[1] + normal[1] * dist * dir;
+        if (inView(world(lx, ly))) { spot = { lx, ly, turn, stem: dir === 1 }; break; }
+      }
+      if (spot) break;
+    }
+    if (!spot) {
+      // no side in view: the box covers the whole stage. Stay away from its center, or turning gets jumpy
+      const vx = (view.x0 + view.x1) / 2;
+      const far = [view.y0 + 24, view.y1 - 24].sort((p, q) => Math.abs(q - oy) - Math.abs(p - oy))[0];
+      const dx = vx - ox, dy = far - oy;
+      spot = { lx: dx * c + dy * s, ly: -dx * s + dy * c, turn: 0, stem: false };
+    }
+    const rh = node.querySelector('.rh');
+    rh.style.left = `${(hw + spot.lx).toFixed(1)}px`;
+    rh.style.top = `${(hh + spot.ly).toFixed(1)}px`;
+    rh.style.transform = spot.turn ? `rotate(${spot.turn}deg)` : '';
+    rh.classList.toggle('no-stem', !spot.stem);
   }
 
   function showRotLabel(deg, clientX, clientY) {
@@ -899,53 +1008,54 @@
     let gv = false, gh = false;
     if (Math.abs(cx - W / 2) < th) { cx = W / 2; gv = true; }
     if (Math.abs(cy - H / 2) < th) { cy = H / 2; gh = true; }
+    if (isRightAngle(o.rot)) {
+      // stick to the image edges so a box can still be lined up exactly
+      const { ex, ey } = extents(o);
+      const snapEdge = (c, e, L) => (Math.abs(c - e) < th ? e : Math.abs(c + e - L) < th ? L - e : c);
+      if (!gv) cx = snapEdge(cx, ex, W);
+      if (!gh) cy = snapEdge(cy, ey, H);
+    }
     setCenter(b, cx, cy);
     showGuides(gv, gh);
   }
 
+  const isRightAngle = (deg) => (deg || 0) % 90 === 0;
   const minBoxSize = () => Math.min(Math.max(8, 16 / viewScale), state.imgW, state.imgH);
 
-  function resizeBox(b, o, mode, dx, dy) {
-    if (o.rot) { resizeRotated(b, o, mode, dx, dy); return; }
-    const W = state.imgW, H = state.imgH;
-    const min = minBoxSize();
-    let x1 = o.x, y1 = o.y, x2 = o.x + o.w, y2 = o.y + o.h;
-    if (mode.includes('w')) x1 = clamp(o.x + dx, 0, x2 - min);
-    if (mode.includes('e')) x2 = clamp(x2 + dx, x1 + min, W);
-    if (mode.includes('n')) y1 = clamp(o.y + dy, 0, y2 - min);
-    if (mode.includes('s')) y2 = clamp(y2 + dy, y1 + min, H);
-    b.x = Math.round(x1);
-    b.y = Math.round(y1);
-    b.w = Math.round(x2) - b.x;
-    b.h = Math.round(y2) - b.y;
-  }
-
   // resize along the box's own (rotated) axes, keeping the opposite side in place
-  function resizeRotated(b, o, mode, dx, dy) {
-    const W = state.imgW, H = state.imgH;
-    const min = minBoxSize();
-    const cos = Math.cos(o.rot * DEG), sin = Math.sin(o.rot * DEG);
+  function resizeBox(b, o, mode, dx, dy) {
+    const min = minBoxSize(), max = maxBoxSize();
+    const cos = Math.cos((o.rot || 0) * DEG), sin = Math.sin((o.rot || 0) * DEG);
+    const ocx = o.x + o.w / 2, ocy = o.y + o.h / 2;
     const lx = dx * cos + dy * sin;
     const ly = -dx * sin + dy * cos;
+    // a side at local position v along the axis (ux, uy) sticks to a parallel image edge
+    const snap = (v, ux, uy) => {
+      if (!isRightAngle(o.rot)) return v;
+      const horizontal = Math.abs(ux) > 0.5;
+      const dir = Math.sign(horizontal ? ux : uy);
+      const base = horizontal ? ocx : ocy;
+      for (const edge of [0, horizontal ? state.imgW : state.imgH]) {
+        if (Math.abs(base + v * dir - edge) < 8 / viewScale) return (edge - base) * dir;
+      }
+      return v;
+    };
     let l = -o.w / 2, r = o.w / 2, t = -o.h / 2, btm = o.h / 2;
-    if (mode.includes('w')) l = Math.min(l + lx, r - min);
-    if (mode.includes('e')) r = Math.max(r + lx, l + min);
-    if (mode.includes('n')) t = Math.min(t + ly, btm - min);
-    if (mode.includes('s')) btm = Math.max(btm + ly, t + min);
-    if (r - l > W) { if (mode.includes('w')) l = r - W; else r = l + W; }
-    if (btm - t > H) { if (mode.includes('n')) t = btm - H; else btm = t + H; }
+    if (mode.includes('w')) l = clamp(snap(l + lx, cos, sin), r - max, r - min);
+    if (mode.includes('e')) r = clamp(snap(r + lx, cos, sin), l + min, l + max);
+    if (mode.includes('n')) t = clamp(snap(t + ly, -sin, cos), btm - max, btm - min);
+    if (mode.includes('s')) btm = clamp(snap(btm + ly, -sin, cos), t + min, t + max);
     const mx = (l + r) / 2, my = (t + btm) / 2;
     b.w = Math.round(r - l);
     b.h = Math.round(btm - t);
-    setCenter(b, o.x + o.w / 2 + mx * cos - my * sin, o.y + o.h / 2 + mx * sin + my * cos);
+    setCenter(b, ocx + mx * cos - my * sin, ocy + mx * sin + my * cos);
   }
 
   function applyGeom(b, k, v) {
-    const W = state.imgW, H = state.imgH;
     if (k === 'x') b.x = v;
     if (k === 'y') b.y = v;
-    if (k === 'w') b.w = clamp(v, 1, W);
-    if (k === 'h') b.h = clamp(v, 1, H);
+    if (k === 'w') b.w = clamp(v, 1, maxBoxSize());
+    if (k === 'h') b.h = clamp(v, 1, maxBoxSize());
     clampBox(b);
   }
 
@@ -1058,8 +1168,8 @@
     const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
     const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
     const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
-    const min = minBoxSize();
-    const s = clamp(dist / g.dist, Math.max(min / g.w, min / g.h), Math.min(state.imgW / g.w, state.imgH / g.h));
+    const min = minBoxSize(), max = maxBoxSize();
+    const s = clamp(dist / g.dist, Math.max(min / g.w, min / g.h), Math.min(max / g.w, max / g.h));
     b.w = Math.round(g.w * s);
     b.h = Math.round(g.h * s);
     b.rot = snapAngle(normAngle(g.rot + (ang - g.ang) / DEG), false);
@@ -1101,6 +1211,7 @@
     showGuides(false, false);
     hideRotLabel();
     document.body.classList.remove('rotating');
+    scheduleRender(); // the handles settle into their resting places
     if (d.moved) {
       commit();
       suppressClick = true;
@@ -1233,10 +1344,11 @@
   function syncGeometryInputs(force) {
     const b = selBox();
     if (!b) return;
-    // X/Y are the top-left of the box before rotation, so they have no fixed range
-    const pairs = [[el.gx, b.x, null], [el.gy, b.y, null], [el.gw, b.w, state.imgW], [el.gh, b.h, state.imgH]];
-    for (const [inp, v, max] of pairs) {
-      if (max == null) inp.removeAttribute('max'); else inp.max = String(max);
+    // X/Y are the top-left of the box before rotation and may lie outside the image
+    const max = maxBoxSize();
+    const pairs = [[el.gx, b.x, null], [el.gy, b.y, null], [el.gw, b.w, max], [el.gh, b.h, max]];
+    for (const [inp, v, hi] of pairs) {
+      if (hi == null) inp.removeAttribute('max'); else inp.max = String(hi);
       if (force || document.activeElement !== inp) inp.value = String(v);
     }
   }

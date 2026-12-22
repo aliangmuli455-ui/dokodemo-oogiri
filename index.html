@@ -123,8 +123,8 @@
         <section class="card">
           <h2>位置・サイズ・回転 <small>（画像のピクセル）</small></h2>
           <div class="xywh">
-            <label>X<input type="number" id="gx" inputmode="numeric" step="1"></label>
-            <label>Y<input type="number" id="gy" inputmode="numeric" step="1"></label>
+            <label>X<input type="number" id="gx" step="1"></label>
+            <label>Y<input type="number" id="gy" step="1"></label>
             <label>幅<input type="number" id="gw" inputmode="numeric" step="1" min="1"></label>
             <label>高さ<input type="number" id="gh" inputmode="numeric" step="1" min="1"></label>
           </div>
@@ -149,6 +149,7 @@
               <button type="button" data-rot="90" aria-label="右に90度回す">90° ↻</button>
             </div>
             <p class="field-note">枠の上の丸いつまみをドラッグしても回せます。スマホは2本指でひねるとOK（つまむと大きさも変わります）</p>
+            <p class="field-note">枠は画像の外にはみ出してもOK。はみ出した部分は見えなくなり、保存した画像にも入りません</p>
           </div>
         </section>
 
@@ -234,6 +235,7 @@
           <li>画像を選ぶ（タップ／ドラッグ＆ドロップ／貼り付け）</li>
           <li>赤枠の白い長方形をドラッグで移動、角や辺の丸ハンドルで大きさを変更（数値でも指定できます）</li>
           <li>枠の上の丸いつまみをぐるっとドラッグすると回転（ダブルクリックで0°に戻る）。スマホは2本指でひねっても回せます</li>
+          <li>枠は画像より大きくしたり、外にはみ出させたりできます。はみ出した部分は保存した画像には入りません</li>
           <li>回答も載せたいときは「回答欄」をオンにして、画像の下のスペースに書き込み</li>
           <li>「ダウンロード」で保存。スマホは「共有・保存」から写真アプリに保存できます</li>
         </ol>

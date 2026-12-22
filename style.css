@@ -124,7 +124,7 @@ button { cursor: pointer; }
 .h[data-h="s"] { left: 50%; top: 100%; cursor: ns-resize; }
 .h[data-h="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
 .h[data-h="w"] { left: 0; top: 50%; cursor: ew-resize; }
-/* rotate knob: sits 30px above the box (36px on touch screens; keep in sync with rhDistance() in app.js) */
+/* rotate knob: 30px off the box (36px on touch screens); placeHandles() in app.js positions it */
 .rh {
   position: absolute; z-index: 2;
   left: 50%; top: -30px;
@@ -144,18 +144,13 @@ button { cursor: pointer; }
   background: var(--sel);
 }
 .box.selected .rh { display: block; }
-.box.rh-below .rh { top: calc(100% + 30px); }
-.box.rh-below .rh::after { top: auto; bottom: calc(100% + 2px); }
-.box.rh-inside .rh { top: 30px; }
-.box.rh-inside .rh::after { display: none; }
+.rh.no-stem::after { display: none; }
 .rh:hover { filter: brightness(1.1); }
 body.rotating, body.rotating * { cursor: grabbing !important; }
 @media (pointer: coarse) {
   .h { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
   .rh { top: -36px; width: 30px; height: 30px; margin: -15px 0 0 -15px; background-size: 18px; }
   .rh::after { height: 18px; }
-  .box.rh-below .rh { top: calc(100% + 36px); }
-  .box.rh-inside .rh { top: 36px; }
 }
 .rot-label {
   position: absolute; z-index: 5;
